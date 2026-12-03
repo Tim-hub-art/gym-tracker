@@ -3,6 +3,7 @@ import { muscleGroups } from "../data/muscleGroups";
 function MuscleGroups({ setCurrentScreen, setSelectedMuscleGroup }) {
   return (
     <div>
+      <button type="button" onClick={() => setCurrentScreen("todaysWorkout")}>Back to Workout</button>
       <h2>Select Muscle Group</h2>
 
       <button

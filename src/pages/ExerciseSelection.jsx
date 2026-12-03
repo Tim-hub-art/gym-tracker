@@ -3,8 +3,8 @@ import { exerciseDatabase } from "../data/exerciseDatabase";
 function ExerciseSelection({
   selectedMuscleGroup,
   selectedCableAttachment,
-  addExerciseToWorkout,
-  openExercise,
+  onSelect,
+  onBack,
 }) {
   const filteredExercises =
     selectedMuscleGroup === "All Workouts"
@@ -17,18 +17,13 @@ function ExerciseSelection({
 
   return (
     <div>
+      <button type="button" onClick={onBack}>{selectedMuscleGroup === "Cable Tower" ? "Back to Attachments" : "Back to Muscle Groups"}</button>
       <h2>{selectedMuscleGroup === "Cable Tower" ? "Cable Tower" : selectedMuscleGroup}</h2>
       {selectedMuscleGroup === "Cable Tower" && <p>Choose an exercise for the selected attachment.</p>}
 
       {filteredExercises.map((exercise) => (
-        <button
-          key={exercise.id}
-         onClick={() => {
-         addExerciseToWorkout(exercise);
-          openExercise(exercise);
-}}
-        >
-            {exercise.name}
+        <button type="button" key={exercise.id} onClick={() => onSelect(exercise)}>
+          {exercise.name}
         </button>
       ))}
     </div>

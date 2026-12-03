@@ -11,6 +11,8 @@ function createEmptySet(exercise) {
 
 function ExerciseWorkout({
   selectedExercise,
+  onBackToPicker,
+  onUndoAdd,
   selectedUser,
   savedData,
   currentData,
@@ -32,7 +34,11 @@ function ExerciseWorkout({
 
   return (
     <div>
-      <button onClick={() => setCurrentScreen("todaysWorkout")}>Back to Workout</button>
+      <div className="exercise-picker-actions">
+        <button type="button" onClick={() => setCurrentScreen("todaysWorkout")}>Back to Workout</button>
+        {onBackToPicker && <button type="button" onClick={onBackToPicker}>Back to Exercise List</button>}
+        {onUndoAdd && <button type="button" onClick={onUndoAdd}>Undo Add</button>}
+      </div>
       <div className="exercise-workout-heading">
         {exerciseImages[selectedExercise.id] && <img className="exercise-workout-image" src={exerciseImages[selectedExercise.id]} alt="" />}
         <div><h2>{selectedExercise.name}</h2><p>Machine: {selectedExercise.machine ?? "N/A"}</p></div>

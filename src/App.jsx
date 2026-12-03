@@ -1,5 +1,6 @@
+import TogetherHome from "./components/TogetherHome";
 import "./App.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { exerciseDatabase } from "./data/exerciseDatabase";
 import { workoutTemplates } from "./data/workoutTemplates";
 import TodaysWorkout from "./pages/TodaysWorkout";
@@ -14,6 +15,7 @@ import Auth from "./pages/Auth";
 import Friends from "./pages/Friends";
 import WorkoutSession from "./pages/WorkoutSession";
 import { auth, db, isSupabaseConfigured } from "./lib/supabase";
+import { previousSetsByExercise, readSharedWorkoutRoute, setSharedWorkoutRoute } from "./lib/sharedWorkout";
 
 const workoutName = "Today's Workout";
 
@@ -54,7 +56,18 @@ function App() {
   const [selectedMuscleGroup, setSelectedMuscleGroup] = useState("Legs");
   const [selectedCableAttachment, setSelectedCableAttachment] = useState("rope");
   const [selectedExercise, setSelectedExercise] = useState(null);
-  const [currentScreen, setCurrentScreen] = useState("todaysWorkout");
+  const [exercisePickerEntry, setExercisePickerEntry] = useState(null);
+  const [currentScreen, changeScreen] = useState(() => readSharedWorkoutRoute(window.location.hash) ? "workoutSession" : "todaysWorkout");
+  const sessionRequest = useRef(0);
+  const resultRevision = useRef(0);
+  const planRevision = useRef(0);
+  function setCurrentScreen(screen) {
+    if (screen !== "workoutSession") {
+      sessionRequest.current += 1;
+      if (readSharedWorkoutRoute(window.location.hash)) setSharedWorkoutRoute(null);
+    }
+    changeScreen(screen);
+  }
   const [todaysWorkout, setTodaysWorkout] = useState(() => {
     const stored = localStorage.getItem("todaysWorkout");
     return stored ? JSON.parse(stored) : [];
@@ -98,6 +111,7 @@ function App() {
   const [sessionParticipants, setSessionParticipants] = useState([]);
   const [sessionResults, setSessionResults] = useState([]);
   const [sessionPreviousResults, setSessionPreviousResults] = useState([]);
+  const [sessionOwnHistory, setSessionOwnHistory] = useState(new Map());
   const [sessionPersonalRecords, setSessionPersonalRecords] = useState([]);
   const [sessionNotes, setSessionNotes] = useState([]);
   const [sessionLastUpdated, setSessionLastUpdated] = useState(null);
@@ -112,7 +126,7 @@ function App() {
   async function loadCloudData(attempt = 0) {
     try {
       const [historyRows, weightRows, noteRows, templateRows] = await Promise.all([
-        db.select("workout_history", "&order=saved_at.desc"),
+        db.select("workout_history", `&user_id=eq.${session.user.id}&order=saved_at.desc`),
         db.select("body_weight_entries", "&order=recorded_on.desc"),
         db.select("exercise_notes"),
         db.select("custom_templates", "&order=created_at.desc"),
@@ -166,6 +180,8 @@ function App() {
 
   function endExpiredSession() {
     auth.clearSession();
+    sessionRequest.current += 1;
+    setSelectedSession(null);
     setSession(null);
     setSyncError("");
     setAuthNotice("Your session expired. Please sign in again.");
@@ -179,13 +195,14 @@ function App() {
     setSyncError(`${prefix}: ${error.message}`);
   }
 
-  async function loadSocialData() {
+  async function loadSocialData(isCurrent = () => true) {
     try {
       const [requestRows, sessionRows, participantRows] = await Promise.all([
         db.select("friend_requests", "&order=created_at.desc"),
         db.select("workout_sessions", "&order=created_at.desc"),
         db.select("workout_session_participants"),
       ]);
+      if (!isCurrent()) return null;
       const userEmail = session.user.email.toLowerCase();
       setFriendRequests(requestRows.map((request) => {
         const outgoing = request.requester_id === session.user.id;
@@ -198,16 +215,9 @@ function App() {
           status: request.status,
         };
       }));
-      const participants = participantRows.map((participant) => ({
-        id: participant.id,
-        sessionId: participant.session_id,
-        userId: participant.user_id,
-        email: participant.email,
-        name: participant.participant_name,
-        status: participant.status,
-      }));
+      const participants = participantRows.map(mapSessionParticipant);
       setSessionParticipants(participants);
-      setSessions(sessionRows.map((workoutSession) => {
+      const visibleSessions = sessionRows.map((workoutSession) => {
         const mine = participants.find((participant) => participant.sessionId === workoutSession.id && (participant.userId === session.user.id || participant.email.toLowerCase() === userEmail));
         return {
           id: workoutSession.id,
@@ -220,9 +230,12 @@ function App() {
           myStatus: mine?.status || "pending",
           participantId: mine?.id,
         };
-      }));
+      });
+      setSessions(visibleSessions);
+      return visibleSessions;
     } catch (error) {
       syncErrorMessage(error, "Friends and sessions could not load");
+      return null;
     }
   }
 
@@ -264,7 +277,7 @@ function App() {
     }
   }
 
-  async function startSession(friendIds, template) {
+  async function startSession(friendIds, template, destination = "friends") {
     if (!friendIds.length) return;
     try {
       await db.rpc("start_workout_session", {
@@ -273,8 +286,9 @@ function App() {
         invited_friend_ids: friendIds,
       });
       await loadSocialData();
-      setCurrentScreen("friends");
+      setCurrentScreen(destination);
       window.alert("Session invitations sent. Friends must join before you can record their results.");
+      return true;
     } catch (error) {
       syncErrorMessage(error);
     }
@@ -287,33 +301,34 @@ function App() {
         next_status: status,
         next_name: selectedUser,
       });
-      await loadSocialData();
+      const visible = await loadSocialData();
+      const joined = visible?.find((item) => item.participantId === participantId && item.myStatus === "accepted");
+      if (status === "accepted" && joined) await openSession(joined);
     } catch (error) {
       syncErrorMessage(error);
     }
   }
 
-  async function openSession(workoutSession) {
+  async function openSession(workoutSession, exerciseId = null) {
+    const requestId = ++sessionRequest.current;
     try {
-      const [resultRows, previousRows, recordRows, noteRows] = await Promise.all([
-        db.select("workout_session_results", `&session_id=eq.${workoutSession.id}`),
-        db.rpc("get_workout_session_previous_results", { target_session_id: workoutSession.id }),
-        db.rpc("get_workout_session_personal_records", { target_session_id: workoutSession.id }),
-        db.select("workout_session_notes", `&session_id=eq.${workoutSession.id}&order=created_at.asc`),
+      const sessionId = workoutSession.id;
+      const [resultRows, ...optional] = await Promise.all([
+        db.select("workout_session_results", `&session_id=eq.${sessionId}`),
+        db.rpc("get_workout_session_previous_results", { target_session_id: sessionId }).catch(() => []),
+        db.rpc("get_workout_session_personal_records", { target_session_id: sessionId }).catch(() => []),
+        db.select("workout_session_notes", `&session_id=eq.${sessionId}&order=created_at.asc`).catch(() => []),
+        db.select("workout_history", `&user_id=eq.${session.user.id}&order=saved_at.desc`).catch(() => []),
       ]);
-      setSessionResults(resultRows.map((result) => ({
-        id: result.id,
-        sessionId: result.session_id,
-        participantId: result.participant_id,
-        exerciseId: result.exercise_id,
-        sets: result.sets,
-      })));
+      if (requestId !== sessionRequest.current) return false;
+      const [previousRows, recordRows, noteRows, historyRows] = optional;
+      setSessionResults(resultRows.map(mapSessionResult));
       setSessionPreviousResults(previousRows.map((result) => ({
         participantId: result.participant_id,
         exerciseId: result.exercise_id,
         sets: result.sets,
-        savedAt: result.saved_at,
       })));
+      setSessionOwnHistory(previousSetsByExercise(historyRows, sessionId));
       setSessionPersonalRecords(recordRows.map((record) => ({
         participantId: record.participant_id,
         exerciseId: record.exercise_id,
@@ -324,48 +339,84 @@ function App() {
         longestDuration: Number(record.longest_duration) || 0,
         longestDistance: Number(record.longest_distance) || 0,
       })));
-      setSessionNotes(noteRows.map((note) => ({
-        id: note.id,
-        sessionId: note.session_id,
-        authorId: note.author_id,
-        authorName: note.author_name,
-        message: note.message,
-        createdAt: note.created_at,
-      })));
+      setSessionNotes(noteRows.map(mapSessionNote));
       setSessionLastUpdated(new Date().toISOString());
+      setSharedWorkoutRoute(sessionId, workoutSession.exerciseIds.includes(exerciseId) ? exerciseId : null);
       setSelectedSession(workoutSession);
-      setCurrentScreen("workoutSession");
+      changeScreen("workoutSession");
+      return true;
+    } catch (error) {
+      if (requestId === sessionRequest.current) syncErrorMessage(error, "Could not open shared workout");
+      return false;
+    }
+  }
+
+  function mapSessionParticipant(participant) {
+    return { id: participant.id, sessionId: participant.session_id, userId: participant.user_id,
+      email: participant.email, name: participant.participant_name, status: participant.status, ready: participant.ready === true };
+  }
+
+  function mapSessionResult(result) {
+    return { id: result.id, sessionId: result.session_id, participantId: result.participant_id, exerciseId: result.exercise_id, sets: result.sets, skipped: result.skipped === true };
+  }
+
+  function mapSessionNote(note) {
+    return { id: note.id, sessionId: note.session_id, authorId: note.author_id, authorName: note.author_name, message: note.message, createdAt: note.created_at };
+  }
+
+  async function refreshSessionLiveData(sessionId, isCurrent) {
+    const revision = resultRevision.current;
+    const plan = planRevision.current;
+    const fetchResults = db.select("workout_session_results", `&session_id=eq.${sessionId}`).then((rows) => {
+      if (!isCurrent() || revision !== resultRevision.current) return;
+      setSessionResults(rows.map(mapSessionResult));
+      setSessionLastUpdated(new Date().toISOString());
+    }).catch((error) => {
+      if (isCurrent()) syncErrorMessage(error, "Shared session results could not refresh");
+    });
+    const fetchNotes = db.select("workout_session_notes", `&session_id=eq.${sessionId}&order=created_at.asc`).then((rows) => {
+      if (isCurrent()) setSessionNotes(rows.map(mapSessionNote));
+    }).catch(() => {}); // Notes should not block result updates.
+    const fetchPlan = db.select("workout_sessions", `&id=eq.${sessionId}`).then(([row]) => {
+      if (!row || !isCurrent() || plan !== planRevision.current) return;
+      setSelectedSession((current) => {
+        if (current?.id !== sessionId || !Array.isArray(row.exercise_ids)) return current;
+        if (row.completed_at === current.completedAt && JSON.stringify(row.exercise_ids) === JSON.stringify(current.exerciseIds)) return current;
+        return { ...current, completedAt: row.completed_at, exerciseIds: row.exercise_ids };
+      });
+    }).catch(() => {});
+    const fetchMembers = db.select("workout_session_participants", `&session_id=eq.${sessionId}`).then((rows) => {
+      if (!isCurrent()) return;
+      setSessionParticipants((current) => [
+        ...current.filter((participant) => participant.sessionId !== sessionId),
+        ...rows.map(mapSessionParticipant),
+      ]);
+    }).catch(() => {});
+    await Promise.all([fetchResults, fetchNotes, fetchPlan, fetchMembers]);
+  }
+
+  async function setMyReady(sessionId, ready) {
+    try {
+      await db.rpc("set_workout_session_ready", { target_session_id: sessionId, next_ready: ready });
+      await refreshSessionLiveData(sessionId, () => true);
     } catch (error) {
       syncErrorMessage(error);
     }
   }
 
-  async function refreshSessionLiveData(sessionId) {
-    try {
-      const [resultRows, noteRows] = await Promise.all([
-        db.select("workout_session_results", `&session_id=eq.${sessionId}`),
-        db.select("workout_session_notes", `&session_id=eq.${sessionId}&order=created_at.asc`),
-      ]);
-      setSessionResults(resultRows.map((result) => ({
-        id: result.id,
-        sessionId: result.session_id,
-        participantId: result.participant_id,
-        exerciseId: result.exercise_id,
-        sets: result.sets,
-      })));
-      setSessionNotes(noteRows.map((note) => ({
-        id: note.id,
-        sessionId: note.session_id,
-        authorId: note.author_id,
-        authorName: note.author_name,
-        message: note.message,
-        createdAt: note.created_at,
-      })));
-      setSessionLastUpdated(new Date().toISOString());
-    } catch (error) {
-      syncErrorMessage(error, "Shared session updates could not refresh");
+  const currentUserId = session?.user?.id;
+  const refreshHome = useEffectEvent(loadSocialData);
+  useEffect(() => {
+    if (!currentUserId || currentScreen !== "todaysWorkout") return;
+    let active = true;
+    let timer;
+    async function refresh() {
+      await refreshHome(() => active);
+      if (active) timer = window.setTimeout(refresh, 4000);
     }
-  }
+    refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [currentUserId, currentScreen]);
 
   async function addSessionNote(sessionId, message) {
     const trimmed = message.trim();
@@ -392,13 +443,23 @@ function App() {
     }
   }
 
+  const refreshOpenSession = useEffectEvent(refreshSessionLiveData);
+
   useEffect(() => {
-    if (currentScreen !== "workoutSession" || !selectedSession?.id) return undefined;
-    const interval = window.setInterval(() => refreshSessionLiveData(selectedSession.id), 4000);
-    return () => window.clearInterval(interval);
-  }, [currentScreen, selectedSession?.id]);
+    if (currentScreen !== "workoutSession" || !selectedSession?.id || selectedSession.completedAt || !currentUserId) return undefined;
+    let active = true;
+    let busy = false;
+    const interval = window.setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      await refreshOpenSession(selectedSession.id, () => active);
+      busy = false;
+    }, 4000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [currentScreen, selectedSession?.id, selectedSession?.completedAt, currentUserId]);
 
   async function saveSessionResult(sessionId, participantId, exerciseId, sets) {
+    const requestId = sessionRequest.current;
     try {
       const [saved] = await db.upsert("workout_session_results", {
         session_id: sessionId,
@@ -407,13 +468,39 @@ function App() {
         sets,
         updated_at: new Date().toISOString(),
       }, "session_id,participant_id,exercise_id");
-      setSessionResults((current) => [
-        ...current.filter((result) => !(result.sessionId === sessionId && result.participantId === participantId && result.exerciseId === exerciseId)),
-        { id: saved.id, sessionId, participantId, exerciseId, sets: saved.sets },
-      ]);
+      if (requestId !== sessionRequest.current) return true;
+      applySharedResult(saved);
       return true;
     } catch (error) {
       syncErrorMessage(error);
+      return false;
+    }
+  }
+
+  function applySharedResult(row) {
+    const changed = mapSessionResult(row);
+    resultRevision.current += 1;
+    setSessionResults((current) => [
+      ...current.filter((result) => !(result.sessionId === changed.sessionId && result.participantId === changed.participantId && result.exerciseId === changed.exerciseId)),
+      changed,
+    ]);
+  }
+
+  async function setSessionExerciseSkipped(sessionId, participantId, exerciseId, skipped) {
+    const requestId = sessionRequest.current;
+    try {
+      const result = await db.rpc("set_workout_session_exercise_skipped", {
+        target_session_id: sessionId,
+        target_participant_id: participantId,
+        target_exercise_id: exerciseId,
+        next_skipped: skipped,
+      });
+      const row = Array.isArray(result) ? result[0] : result;
+      if (!row?.id) throw new Error("Missing shared exercise result.");
+      if (requestId === sessionRequest.current) applySharedResult(row);
+      return true;
+    } catch (error) {
+      syncErrorMessage(error, "Could not update skipped exercise");
       return false;
     }
   }
@@ -460,6 +547,7 @@ function App() {
         target_session_id: sessionId,
         updated_exercise_ids: exerciseIds,
       });
+      planRevision.current += 1;
       const updateExercises = (workoutSession) => workoutSession.id === sessionId
         ? { ...workoutSession, exerciseIds }
         : workoutSession;
@@ -477,6 +565,28 @@ function App() {
     }, 0);
     return () => window.clearTimeout(loadTimer);
   }, [session]);
+
+  const restoreSharedWorkout = useEffectEvent(async (route, isActive) => {
+    const requestId = sessionRequest.current;
+    const visible = await loadSocialData();
+    if (!isActive() || requestId !== sessionRequest.current) return;
+    const workoutSession = visible?.find((item) => item.id === route.sessionId && item.myStatus === "accepted");
+    if (workoutSession && !workoutSession.completedAt) {
+      const opened = await openSession(workoutSession, route.exerciseId);
+      if (!opened && isActive() && sessionRequest.current === requestId + 1) setCurrentScreen("friends");
+      return;
+    }
+    if (visible) setSyncError("This shared workout is no longer available.");
+    setCurrentScreen("friends");
+  });
+
+  useEffect(() => {
+    const route = readSharedWorkoutRoute(window.location.hash);
+    if (!currentUserId || !route) return undefined;
+    let active = true;
+    const timer = window.setTimeout(() => restoreSharedWorkout(route, () => active), 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [currentUserId]);
 
   useEffect(() => {
     function closeMenuWhenClickingOutside(event) {
@@ -583,7 +693,8 @@ function App() {
     localStorage.setItem("gymTrackerCurrent", JSON.stringify(newData));
   }
 
-  function openExercise(exercise) {
+  function openExercise(exercise, pickerEntry = null) {
+    setExercisePickerEntry(pickerEntry);
     const existing = currentData[selectedUser]?.[workoutName]?.[exercise.name];
 
     if (!existing) {
@@ -609,6 +720,19 @@ function App() {
     }
 
     setCurrentScreen("todaysWorkout");
+  }
+
+  function selectExerciseFromPicker(exercise) {
+    const newlyAdded = !todaysWorkout.some((item) => item.id === exercise.id);
+    addExerciseToWorkout(exercise);
+    openExercise(exercise, { newlyAdded });
+  }
+
+  function undoExercisePickerAdd() {
+    if (!exercisePickerEntry?.newlyAdded || !selectedExercise) return;
+    removeExerciseFromWorkout(selectedExercise.id);
+    setExercisePickerEntry(null);
+    setCurrentScreen("exerciseSelection");
   }
 
   function addTemplateToWorkout(template) {
@@ -797,6 +921,8 @@ function App() {
 
   async function handleSignOut() {
     await auth.signOut();
+    setSelectedSession(null);
+    setCurrentScreen("todaysWorkout");
     setSession(null);
   }
 
@@ -919,6 +1045,7 @@ function App() {
       </nav>
 
       {currentScreen === "todaysWorkout" && (
+        <><TogetherHome templates={workoutTemplates} friends={getFriends()} sessions={sessions} start={startSession} join={respondToSessionInvite} resume={openSession} />
         <TodaysWorkout
           todaysWorkout={todaysWorkout}
           openExercise={openExercise}
@@ -932,7 +1059,7 @@ function App() {
           saveCustomTemplate={saveCustomTemplate}
           removeCustomTemplate={removeCustomTemplate}
           moveExercise={moveExercise}
-        />
+        /></>
       )}
 
       {currentScreen === "muscleGroups" && (
@@ -956,14 +1083,16 @@ function App() {
         <ExerciseSelection
           selectedMuscleGroup={selectedMuscleGroup}
           selectedCableAttachment={selectedCableAttachment}
-          addExerciseToWorkout={addExerciseToWorkout}
-          openExercise={openExercise}
+          onSelect={selectExerciseFromPicker}
+          onBack={() => setCurrentScreen(selectedMuscleGroup === "Cable Tower" ? "cableAttachments" : "muscleGroups")}
         />
       )}
 
       {currentScreen === "exerciseWorkout" && (
         <ExerciseWorkout
           selectedExercise={selectedExercise}
+          onBackToPicker={exercisePickerEntry ? () => setCurrentScreen("exerciseSelection") : null}
+          onUndoAdd={exercisePickerEntry?.newlyAdded ? undoExercisePickerAdd : null}
           selectedUser={selectedUser}
           savedData={savedData}
           currentData={currentData}
@@ -1023,9 +1152,13 @@ function App() {
         />
       )}
 
+      {currentScreen === "workoutSession" && !selectedSession && <p role="status">Reopening shared workout…</p>}
       {currentScreen === "workoutSession" && selectedSession && (
         <WorkoutSession
+          key={`${session.user.id}:${selectedSession.id}`}
           session={selectedSession}
+          userId={session.user.id}
+          ownHistory={sessionOwnHistory}
           participants={sessionParticipants.filter((participant) => participant.sessionId === selectedSession.id)}
           results={sessionResults}
           previousResults={sessionPreviousResults}
@@ -1034,6 +1167,8 @@ function App() {
           addSessionNote={addSessionNote}
           lastUpdated={sessionLastUpdated}
           saveSessionResult={saveSessionResult}
+          setExerciseSkipped={setSessionExerciseSkipped}
+          setMyReady={setMyReady}
           finishSession={finishSession}
           updateSessionExercises={updateSessionExercises}
           canEditExercises={selectedSession.creatorId === session.user.id}
