@@ -227,6 +227,7 @@ function App() {
           creatorEmail: workoutSession.creator_email,
           creatorId: workoutSession.creator_id,
           completedAt: workoutSession.completed_at,
+          readyRequired: workoutSession.ready_required === true,
           myStatus: mine?.status || "pending",
           participantId: mine?.id,
         };
@@ -280,7 +281,7 @@ function App() {
   async function startSession(friendIds, template, destination = "friends") {
     if (!friendIds.length) return;
     try {
-      await db.rpc("start_workout_session", {
+      await db.rpc("start_workout_session_v2", {
         session_title: template.name,
         session_exercise_ids: template.exerciseIds,
         invited_friend_ids: friendIds,
@@ -378,7 +379,14 @@ function App() {
       if (isCurrent()) setSessionNotes(rows.map(mapSessionNote));
     }).catch(() => {}); // Notes should not block result updates.
     const fetchPlan = db.select("workout_sessions", `&id=eq.${sessionId}`).then(([row]) => {
-      if (!row || !isCurrent() || plan !== planRevision.current) return;
+      if (!isCurrent() || plan !== planRevision.current) return;
+      if (!row) {
+        // Closed sessions disappear from the active-participant SELECT policy.
+        setSelectedSession(null);
+        setCurrentScreen("todaysWorkout");
+        loadCloudData();
+        return;
+      }
       setSelectedSession((current) => {
         if (current?.id !== sessionId || !Array.isArray(row.exercise_ids)) return current;
         if (row.completed_at === current.completedAt && JSON.stringify(row.exercise_ids) === JSON.stringify(current.exerciseIds)) return current;
@@ -396,9 +404,10 @@ function App() {
   }
 
   async function setMyReady(sessionId, ready) {
+    const requestId = sessionRequest.current;
     try {
       await db.rpc("set_workout_session_ready", { target_session_id: sessionId, next_ready: ready });
-      await refreshSessionLiveData(sessionId, () => true);
+      await refreshSessionLiveData(sessionId, () => requestId === sessionRequest.current);
     } catch (error) {
       syncErrorMessage(error);
     }

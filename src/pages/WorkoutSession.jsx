@@ -41,7 +41,7 @@ function WorkoutSession({ session, userId, ownHistory, participants, results, pr
   const [readyBusy, setReadyBusy] = useState(false);
   const busy = pendingSaves > 0 || skipBusy || readyBusy;
   const mine = accepted.find(person => person.userId === userId);
-  const everyoneReady = accepted.length > 0 && accepted.every(person => person.ready);
+  const everyoneReady = !session.readyRequired || (accepted.length > 0 && accepted.every(person => person.ready));
 
   function resultLabel(result) {
     const status = sharedExerciseStatus(result);
@@ -168,7 +168,7 @@ function WorkoutSession({ session, userId, ownHistory, participants, results, pr
             </div>
           </div>
           {!isFinished && canEditExercises && <button className="remove-session-exercise" disabled={busy} onClick={() => removeExercise(exercise.id)}>Remove Exercise</button>}
-          {!isFinished && activePerson && <div className="shared-skip-controls">
+          {!isFinished && session.readyRequired && activePerson && <div className="shared-skip-controls">
             {skipped && <p>{resultLabel(result)}. You can come back to this exercise.</p>}
             <button type="button" disabled={busy} onClick={() => toggleSkip(exercise, !skipped)}>
               {skipped ? "Resume exercise" : savedSets.length ? "Skip remaining sets" : "Skip exercise"}
@@ -199,7 +199,7 @@ function WorkoutSession({ session, userId, ownHistory, participants, results, pr
         </section>;
       })}
 
-      {!isFinished && <section className="card"><h3>Workout status</h3>
+      {!isFinished && session.readyRequired && <section className="card"><h3>Workout status</h3>
         {accepted.map(person => <p key={person.id}>{person.name || person.email} · {person.ready ? "Done" : "Still training"}</p>)}
         {mine && <button disabled={busy} onClick={async () => {
           setReadyBusy(true);

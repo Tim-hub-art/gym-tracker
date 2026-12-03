@@ -1,5 +1,30 @@
 -- Apply after supabase-shared-session-skips.sql.
 begin;
+-- Old sessions and sessions started by cached clients keep the legacy protocol.
+alter table public.workout_sessions add column ready_required boolean not null default false;
+-- One operator-only rollout switch. Taking a shared lock here lets a rollback
+-- stop new v2 sessions without changing sessions already in progress.
+create table public.shared_workout_rollout (
+  singleton boolean primary key check (singleton),
+  enable_ready_sessions boolean not null
+);
+alter table public.shared_workout_rollout enable row level security;
+revoke all on public.shared_workout_rollout from public, anon, authenticated;
+insert into public.shared_workout_rollout values (true,true);
+
+create function public.start_workout_session_v2(session_title text, session_exercise_ids jsonb, invited_friend_ids uuid[])
+returns uuid language plpgsql security definer set search_path = '' as $$
+declare sid uuid; enabled boolean;
+begin
+  select enable_ready_sessions into strict enabled from public.shared_workout_rollout where singleton for share;
+  sid := public.start_workout_session(session_title,session_exercise_ids,invited_friend_ids);
+  if enabled then update public.workout_sessions set ready_required=true where id=sid; end if;
+  return sid;
+end;
+$$;
+revoke all on function public.start_workout_session_v2(text,jsonb,uuid[]) from public,anon;
+grant execute on function public.start_workout_session_v2(text,jsonb,uuid[]) to authenticated;
+
 alter table public.workout_session_participants add column if not exists ready boolean not null default false;
 
 -- Membership writes go through the existing invitation and leave RPCs.
@@ -77,7 +102,7 @@ begin
   end if;
   if target_session.completed_at is not null then raise exception 'This session has already been finished.'; end if;
 
-  if exists (select 1 from public.workout_session_participants
+  if target_session.ready_required and exists (select 1 from public.workout_session_participants
     where session_id = target_session_id and status = 'accepted' and not ready) then
     raise exception 'Everyone who joined must mark themselves done first.';
   end if;
@@ -90,7 +115,7 @@ begin
       and result.participant_id = participant.user_id
       and result.exercise_id = exercise.exercise_id::integer
     where participant.session_id = target_session_id and participant.status = 'accepted'
-      and (result.id is null or (jsonb_array_length(result.sets) = 0 and not result.skipped))
+      and (result.id is null or (jsonb_array_length(result.sets) = 0 and not (target_session.ready_required and result.skipped)))
   ) then
     raise exception 'Log or skip every exercise for each participant before finishing.';
   end if;
