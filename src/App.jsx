@@ -686,14 +686,14 @@ function App() {
     return achievements;
   }
 
-  function updateCurrentExercise(workout, exercise, sets) {
+  function updateCurrentExercise(workout, exercise, sets, foldedBy = null) {
     const newData = {
       ...currentData,
       [selectedUser]: {
         ...currentData[selectedUser],
         [workout]: {
           ...currentData[selectedUser]?.[workout],
-          [exercise]: { sets },
+          [exercise]: { sets, foldedBy },
         },
       },
     };
@@ -1099,6 +1099,7 @@ function App() {
 
       {currentScreen === "exerciseWorkout" && (
         <ExerciseWorkout
+          userId={session.user.id}
           selectedExercise={selectedExercise}
           onBackToPicker={exercisePickerEntry ? () => setCurrentScreen("exerciseSelection") : null}
           onUndoAdd={exercisePickerEntry?.newlyAdded ? undoExercisePickerAdd : null}

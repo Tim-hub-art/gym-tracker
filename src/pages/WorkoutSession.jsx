@@ -1,3 +1,4 @@
+import { SharedExerciseFold } from "../components/ExerciseFold";
 import { useEffect, useMemo, useState } from "react";
 import { exerciseDatabase } from "../data/exerciseDatabase";
 import { exerciseImages } from "../data/exerciseImages";
@@ -159,14 +160,8 @@ function WorkoutSession({ session, userId, ownHistory, participants, results, pr
         const savedSets = result?.sets ?? [];
         const skipped = result?.skipped === true;
         const partners = accepted.filter((participant) => participant.userId !== activeParticipantId);
-        return <section className="card session-exercise" key={exercise.id} id={`session-exercise-${exercise.id}`}
-          onFocusCapture={() => { if (!isFinished && readSharedWorkoutRoute(window.location.hash)?.exerciseId !== exercise.id) setSharedWorkoutRoute(session.id, exercise.id); }}>
-          <div className="exercise-session-heading">
-            <div className="session-exercise-identity">
-              {exerciseImages[exercise.id] && <img className="session-machine-thumbnail" src={exerciseImages[exercise.id]} alt="" />}
-              <div><h3>{exercise.name}</h3><p>Machine {exercise.machine ?? "N/A"}</p></div>
-            </div>
-          </div>
+        const foldKey = JSON.stringify(["gymTrackerExerciseDone", userId, session.id, activeParticipantId, exercise.id]);
+        const details = <>
           {!isFinished && canEditExercises && <button className="remove-session-exercise" disabled={busy} onClick={() => removeExercise(exercise.id)}>Remove Exercise</button>}
           {!isFinished && session.readyRequired && activePerson && <div className="shared-skip-controls">
             {skipped && <p>{resultLabel(result)}. You can come back to this exercise.</p>}
@@ -196,6 +191,18 @@ function WorkoutSession({ session, userId, ownHistory, participants, results, pr
               {partnerSets.length > 0 && <ol>{partnerSets.map((set, i) => <li key={i}>{formatSharedSet(set, cardio)}</li>)}</ol>}
             </div>;
           })}
+        </>;
+        return <section className="card session-exercise" key={exercise.id} id={`session-exercise-${exercise.id}`}
+          onFocusCapture={() => { if (!isFinished && readSharedWorkoutRoute(window.location.hash)?.exerciseId !== exercise.id) setSharedWorkoutRoute(session.id, exercise.id); }}>
+          <div className="exercise-session-heading">
+            <div className="session-exercise-identity">
+              {exerciseImages[exercise.id] && <img className="session-machine-thumbnail" src={exerciseImages[exercise.id]} alt="" />}
+              <div><h3>{exercise.name}</h3><p>Machine {exercise.machine ?? "N/A"}</p></div>
+            </div>
+          </div>
+          {!isFinished && activePerson && !skipped
+            ? <SharedExerciseFold key={foldKey} storageKey={foldKey} name={exercise.name} disabled={busy}>{details}</SharedExerciseFold>
+            : details}
         </section>;
       })}
 

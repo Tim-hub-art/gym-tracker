@@ -1,3 +1,4 @@
+import { ExerciseFold } from "../components/ExerciseFold";
 import { useState } from "react";
 import ExerciseCard from "../components/ExerciseCard";
 import { getExerciseGuidance } from "../data/exerciseGuidance";
@@ -10,6 +11,7 @@ function createEmptySet(exercise) {
 }
 
 function ExerciseWorkout({
+  userId,
   selectedExercise,
   onBackToPicker,
   onUndoAdd,
@@ -44,6 +46,8 @@ function ExerciseWorkout({
         <div><h2>{selectedExercise.name}</h2><p>Machine: {selectedExercise.machine ?? "N/A"}</p></div>
       </div>
 
+      <ExerciseFold name={selectedExercise.name} done={current.foldedBy === userId}
+        onChange={done => updateCurrentExercise(workout, selectedExercise.name, current.sets, done ? userId : null)}>
       <details className="exercise-details">
         <summary>Exercise Details & Tips</summary>
         <p>{getExerciseGuidance(selectedExercise)}</p>
@@ -83,6 +87,7 @@ function ExerciseWorkout({
         completeExercise={completeExercise}
         onSaveComplete={() => setCurrentScreen("todaysWorkout")}
       />
+      </ExerciseFold>
     </div>
   );
 }
